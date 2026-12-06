@@ -367,66 +367,74 @@ function initCreditAudioHover() {
     const strip = document.querySelector('.credits-strip');
     if (!strip) return;
 
-    // Shared audio pool keyed by src — one Audio object per track
-    const pool       = {};
-    const fadeTimers = new WeakMap();
-    let   current    = null;   // card whose cue is playing (touch mode)
+    /* ONE shared player for every credit cue. Swapping its src means two
+       previews can never sound at once, and Safari/iOS only needs this single
+       element unlocked inside a user gesture. */
+    const player   = new Audio();
+    player.preload = 'none';
+    let active     = null;   // card currently driving the player
+    let fadeTimer  = null;
+    let gen        = 0;      // bumps on every real play, so a late prime can't pause it
+    let primed     = false;
 
-    const getAudio = (src) => {
-        if (!pool[src]) {
-            pool[src] = new Audio(src);
-            pool[src].preload = 'none';
-        }
-        return pool[src];
-    };
+    const srcOf = (card) => new URL(card.getAttribute('data-audio'), document.baseURI).href;
 
-    const startFade = (card, audio) => {
-        const timer = setInterval(() => {
-            if (audio.volume > 0.08) {
-                audio.volume = Math.max(0, audio.volume - 0.08);
-            } else {
-                clearInterval(timer);
-                fadeTimers.delete(card);
-                audio.pause();
-                audio.currentTime = 0;
-                audio.volume = 1;
-            }
-        }, 50);
-        fadeTimers.set(card, timer);
-    };
+    const clearFade = () => { clearInterval(fadeTimer); fadeTimer = null; };
 
     const play = (card) => {
-        const audio = getAudio(card.getAttribute('data-audio'));
-        const existing = fadeTimers.get(card);
-        if (existing) { clearInterval(existing); fadeTimers.delete(card); }
-        audio.volume      = 1;
-        audio.currentTime = 0;
-        audio.play().catch(() => {});   // blocked until the visitor interacts
-        return audio;
+        clearFade();
+        gen++;
+        active = card;
+        const src = srcOf(card);
+        if (player.src !== src) player.src = src;
+        player.muted       = false;
+        player.volume      = 1;
+        player.currentTime = 0;
+        player.play().catch(() => {});   // blocked until the visitor interacts
     };
 
     const stop = (card) => {
-        startFade(card, getAudio(card.getAttribute('data-audio')));
+        if (card !== active) return;     // a newer card already took over
+        active = null;
+        clearFade();
+        fadeTimer = setInterval(() => {
+            if (player.volume > 0.08) {
+                player.volume = Math.max(0, player.volume - 0.08);
+            } else {
+                clearFade();
+                player.pause();
+                player.currentTime = 0;
+                player.volume = 1;
+            }
+        }, 50);
     };
 
-    /* Unlock: browsers only allow playback once the visitor has interacted,
-       and Safari wants each Audio element's first play() to happen inside
-       that gesture. Play-then-pause every cue at zero volume to satisfy it. */
+    /* Unlock on the first real gesture: play the shared element MUTED
+       (iOS ignores .volume but honours .muted), then pause it. Only one
+       element, so nothing audible can leak even if muting were ignored
+       for a frame. */
     primeCreditAudio = () => {
-        document.querySelectorAll('.credit-card[data-audio]').forEach(card => {
-            const audio = getAudio(card.getAttribute('data-audio'));
-            const restore = () => { audio.pause(); audio.currentTime = 0; audio.volume = 1; };
-            audio.volume = 0;
-            const p = audio.play();
-            if (p && p.then) p.then(restore).catch(restore);
-            else restore();
-        });
+        if (primed) return;
+        primed = true;
+        const first = strip.querySelector('.credit-card[data-audio]');
+        if (!first) return;
+        const myGen = gen;
+        if (!player.src) player.src = srcOf(first);
+        player.muted = true;
+        const restore = () => {
+            if (gen !== myGen) return;   // visitor started a real preview meanwhile
+            player.pause();
+            player.currentTime = 0;
+            player.muted = false;
+        };
+        const p = player.play();
+        if (p && p.then) p.then(restore).catch(restore);
+        else restore();
     };
 
     // Hover previews use pointer events so we can inspect pointerType per
     // event: only a real mouse triggers hover-play. Touch/pen bail out here
-    // and fall through to the tap-to-play click handler below. This avoids
-    // the load-time media-query snapshot that mis-fires on some phones.
+    // and fall through to the tap-to-play click handler below.
     strip.addEventListener('pointerenter', (e) => {
         if (e.pointerType !== 'mouse') return;
         const card = e.target.closest('.credit-card[data-audio]');
@@ -441,19 +449,16 @@ function initCreditAudioHover() {
 
     // Touch: tap to start, tap again (or tap another card) to stop.
     strip.addEventListener('click', (e) => {
-        if (window.matchMedia('(pointer: fine)').matches) return; // mouse clicks handled by hover above
+        if (window.matchMedia('(pointer: fine)').matches) return; // mouse handled by hover
         const card = e.target.closest('.credit-card[data-audio]');
         if (!card) return;
-        if (current && current !== card) stop(current);
-        if (current === card) {
+        const wasActive = card === active;
+        strip.querySelectorAll('.credit-card.is-playing').forEach(c => c.classList.remove('is-playing'));
+        if (wasActive) {
             stop(card);
-            card.classList.remove('is-playing');
-            current = null;
         } else {
-            if (current) current.classList.remove('is-playing');
             play(card);
             card.classList.add('is-playing');
-            current = card;
         }
     });
 }
