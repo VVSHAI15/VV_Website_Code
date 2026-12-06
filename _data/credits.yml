@@ -26,12 +26,12 @@ cards:
   - title: The Farm
     role: Original Score
     image: Images/The Farm.jpg
-    audio: /Audio/TheFarmTheme.mp3
+    audio: Audio/TheFarmTheme.mp3
   - title: 8th Day
     role: Original Score
-    image: /Images/8th day-poster.jpg
-    audio: /Audio/8thDay_ThemeConcept_v1.m4a
+    image: Images/8th day-poster.jpg
+    audio: Audio/8thDay_ThemeConcept_v1.m4a
   - title: Just A Girl
     role: Original Score
-    image: /Images/JUST A GIRL.png.png
-    audio: /Audio/Audio 1_01.mp3
+    image: Images/JUST A GIRL.png.png
+    audio: Audio/Audio 1_01.mp3
