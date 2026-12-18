@@ -35,3 +35,7 @@ cards:
     role: Original Score
     image: Images/JUST A GIRL.png.png
     audio: Audio/Audio 1_01.mp3
+  - title: Jumnaji Open World
+    role: Technical Score Assistant
+    image: /Images/jumnaji.jpeg
+    audio: ''
