@@ -460,14 +460,14 @@ function createCreditPlayer(strip) {
    ============================================ */
 function initCreditGestures(strip, marquee, player) {
     const HOLD_MS   = 180;   // long enough to tell a hold from a swipe
-    const SLOP_PX   = 8;     // travel before a press becomes a swipe
+    const SLOP_PX   = 6;     // travel before a press becomes a swipe or a scroll
     const WOBBLE_PX = 24;    // travel allowed once a card is already playing
 
     const hint     = document.querySelector('.credits-hold-hint');
     const hintText = hint ? hint.textContent : '';
     const setHint  = (text) => { if (hint && hint.textContent !== text) hint.textContent = text; };
 
-    let pointer   = null;    // id of the finger or mouse in use
+    let pressed   = false;   // a finger or the mouse button is down on the strip
     let holdTimer = null;
     let held      = null;    // card being held
     let dragging  = false;
@@ -495,9 +495,43 @@ function initCreditGestures(strip, marquee, player) {
         });
     };
 
-    const finish = (e) => {
-        if (e && e.pointerId !== pointer) return;
-        pointer = null;
+    const press = (x, y, target) => {
+        release();               // clear anything a lost "end" event left behind
+        pressed = true;
+        startX  = lastX = x;
+        startY  = y;
+        trail   = [];
+        marquee.stop();
+        const card = target.closest('.credit-card');
+        if (card) holdTimer = setTimeout(() => hold(card), HOLD_MS);
+    };
+
+    /* Returns true while the gesture is ours, false if the page may scroll. */
+    const move = (x, y) => {
+        if (!pressed) return false;
+        if (!dragging) {
+            const dx = Math.abs(x - startX);
+            const dy = Math.abs(y - startY);
+            if (Math.max(dx, dy) <= (held ? WOBBLE_PX : SLOP_PX)) return !!held || dx > dy;
+            if (!held && dy > dx) {          // scrolling the page
+                clearTimeout(holdTimer);
+                pressed = false;
+                return false;
+            }
+            letGo();
+            dragging = true;
+            strip.classList.add('is-dragging');
+            marquee.dragStart();
+        }
+        marquee.moveBy(x - lastX);
+        lastX = x;
+        trail.push({ x, t: performance.now() });
+        if (trail.length > 20) trail.shift();
+        return true;
+    };
+
+    const release = () => {
+        pressed = false;
         letGo();
         if (!dragging) return;
         dragging = false;
@@ -510,46 +544,34 @@ function initCreditGestures(strip, marquee, player) {
         marquee.dragEnd(Math.max(-3, Math.min(3, speed)));
     };
 
-    strip.addEventListener('pointerdown', (e) => {
-        if (pointer !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
-        pointer = e.pointerId;
-        startX  = lastX = e.clientX;
-        startY  = e.clientY;
-        trail   = [];
-        marquee.stop();
-        const card = e.target.closest('.credit-card');
-        if (card) holdTimer = setTimeout(() => hold(card), HOLD_MS);
-    });
-
-    window.addEventListener('pointermove', (e) => {
-        if (e.pointerId !== pointer) return;
-        if (!dragging) {
-            const dx = Math.abs(e.clientX - startX);
-            const dy = Math.abs(e.clientY - startY);
-            if (Math.max(dx, dy) <= (held ? WOBBLE_PX : SLOP_PX)) return;
-            clearTimeout(holdTimer);
-            if (dx <= dy) return;            // moving vertically: not a swipe
-            letGo();
-            dragging = true;
-            lastX    = e.clientX;
-            strip.classList.add('is-dragging');
-            marquee.dragStart();
-        }
-        marquee.moveBy(e.clientX - lastX);
-        lastX = e.clientX;
-        trail.push({ x: e.clientX, t: performance.now() });
-        if (trail.length > 20) trail.shift();
-    });
-
-    window.addEventListener('pointerup',     finish);
-    window.addEventListener('pointercancel', finish);
-    window.addEventListener('blur',          () => finish());
-    document.addEventListener('visibilitychange', () => { if (document.hidden) finish(); });
-
-    // Keep the page still while a card is held or the strip is being swiped
+    /* Fingers use touch events, not pointer events: iOS Safari cancels the
+       pointer as soon as a sideways swipe drifts, and sometimes never reports
+       that it ended. preventDefault() on touchmove claims the swipe reliably. */
+    strip.addEventListener('touchstart', (e) => {
+        if (e.touches.length > 1) { release(); return; }
+        press(e.touches[0].clientX, e.touches[0].clientY, e.target);
+    }, { passive: true });
     strip.addEventListener('touchmove', (e) => {
-        if ((held || dragging) && e.cancelable) e.preventDefault();
+        const t = e.touches[0];
+        if (move(t.clientX, t.clientY) && e.cancelable) e.preventDefault();
     }, { passive: false });
+    strip.addEventListener('touchend', () => {
+        release();
+        if (blocked) player.unlock();
+    });
+    strip.addEventListener('touchcancel', release);
+
+    // Mouse
+    strip.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch' || e.button !== 0) return;
+        press(e.clientX, e.clientY, e.target);
+    });
+    window.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch') move(e.clientX, e.clientY); });
+    window.addEventListener('pointerup',     (e) => { if (e.pointerType !== 'touch') release(); });
+    window.addEventListener('pointercancel', (e) => { if (e.pointerType !== 'touch') release(); });
+
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
 
     // Two-finger sideways swipe on a trackpad
     strip.addEventListener('wheel', (e) => {
@@ -574,7 +596,6 @@ function initCreditGestures(strip, marquee, player) {
     };
     document.addEventListener('pointerdown', unlockOnce, true);
     document.addEventListener('click',       unlockOnce, true);
-    strip.addEventListener('touchend', () => { if (blocked) player.unlock(); });
 }
 
 /* ============================================
