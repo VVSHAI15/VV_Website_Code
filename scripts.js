@@ -1,20 +1,12 @@
 /**
  * AviShai Dayanim — Cinematic Website JavaScript
- * Handles: nav scroll, scroll-reveal, marquees, WaveSurfer audio, credit hover audio
+ * Handles: nav scroll, scroll-reveal, marquees, WaveSurfer audio, credit press-and-hold audio
  */
 
-/* Assigned by initCreditAudioHover(); called on the first real user gesture
-   so Safari/iOS will let the credit previews play later on hover. */
-let primeCreditAudio = () => {};
-
-/* True on phones and tablets (finger is the main pointer). Computers, including
-   laptops with a touchscreen and narrow browser windows, are never "touch-first",
-   so anything behind this check leaves them alone. */
+/* True on phones and tablets (finger is the main pointer), never on computers. */
 const isTouchFirst = () => window.matchMedia('(pointer: coarse)').matches;
 
 document.addEventListener('DOMContentLoaded', () => {
-    initCreditAudioHover();
-    initIntroOverlay();
     initNavScroll();
     initNavActiveSection();
     initMobileNav();
@@ -148,36 +140,56 @@ function initScrollReveal() {
 
 /* ============================================
    Infinite Marquee — shared engine
-   Clones items until track is 4× viewport wide,
-   uses origSetWidth for a pixel-perfect seamless reset.
+   Clones the set until there is always a full screen of
+   cards beyond it, then wraps by exactly one set.
+   Returns controls so a strip can also be dragged.
    ============================================ */
 function createInfiniteMarquee(wrapEl, trackEl, speed) {
-    if (!wrapEl || !trackEl) return;
+    if (!wrapEl || !trackEl) return null;
 
-    let origSetWidth = 0;
-    let position     = 0;
-    let paused       = false;
-    let raf          = null;
+    let period   = 0;       // distance from one copy of the set to the next
+    let position = 0;
+    let velocity = 0;       // px/ms, left over from a swipe
+    let paused   = false;
+    let dragging = false;
+    let last     = 0;
+    let raf      = null;
 
     const fill = () => {
         const origItems = Array.from(trackEl.children);
-        // Measure the original set BEFORE adding any clones
-        origSetWidth = trackEl.scrollWidth;
-        if (origSetWidth === 0) return;
+        const setWidth  = trackEl.scrollWidth;
+        if (!origItems.length || setWidth === 0) return;
 
-        // Clone until we have at least 4× viewport width of content
-        const needed = window.innerWidth * 4;
-        while (trackEl.scrollWidth < needed) {
+        // At least one spare set plus a screenful, so there is never a blank
+        // stretch, whichever way the strip is moving
+        const view   = Math.max(window.innerWidth, window.screen.width);
+        const needed = Math.max(window.innerWidth * 4, setWidth + view * 2);
+        do {
             origItems.forEach(item => trackEl.appendChild(item.cloneNode(true)));
-        }
+        } while (trackEl.scrollWidth < needed);
+
+        // First card to its first copy: includes the gap between sets
+        period = trackEl.children[origItems.length].offsetLeft - origItems[0].offsetLeft;
     };
 
-    const tick = () => {
-        if (!paused && origSetWidth > 0) {
-            position -= speed;
-            // Seamless reset: jump forward exactly one original set width
-            if (position <= -origSetWidth) position += origSetWidth;
-            trackEl.style.transform = `translateX(${position}px)`;
+    const moveBy = (dx) => {
+        if (!period) return;
+        position = (position + dx) % period;
+        if (position > 0) position -= period;
+        trackEl.style.transform = `translateX(${position}px)`;
+    };
+
+    const tick = (now) => {
+        const dt = Math.min(now - last, 50);
+        last = now;
+        if (!dragging) {
+            if (Math.abs(velocity) > 0.02) {
+                moveBy(velocity * dt);
+                velocity *= Math.exp(-dt / 325);   // glide to a stop
+            } else if (!paused) {
+                velocity = 0;
+                moveBy(-speed);
+            }
         }
         raf = requestAnimationFrame(tick);
     };
@@ -196,16 +208,22 @@ function createInfiniteMarquee(wrapEl, trackEl, speed) {
     // Init after first paint so offsetWidths are available
     requestAnimationFrame(() => {
         fill();
-        tick();
+        last = performance.now();
+        raf  = requestAnimationFrame(tick);
     });
+
+    return {
+        moveBy,
+        stop:      ()  => { velocity = 0; },
+        dragStart: ()  => { dragging = true; velocity = 0; },
+        dragEnd:   (v) => { dragging = false; velocity = v; },
+    };
 }
 
 function initCreditsMarquee() {
-    createInfiniteMarquee(
-        document.querySelector('.credits-strip'),
-        document.querySelector('.credits-track'),
-        0.55
-    );
+    const strip   = document.querySelector('.credits-strip');
+    const marquee = createInfiniteMarquee(strip, document.querySelector('.credits-track'), 0.55);
+    if (marquee) initCreditGestures(strip, marquee, createCreditPlayer(strip));
 }
 
 function initArticlesMarquee() {
@@ -367,213 +385,196 @@ function initWaveSurferPlayer() {
 
 /* ============================================
    Credit Card Audio
-   Hover previews on computers, press-and-hold on
-   phones and tablets. Delegated on the strip so it covers
-   the marquee clones automatically.
+   ONE shared player for every credit cue. Swapping its src means two
+   previews can never sound at once, and phones only need this single
+   element unlocked.
    ============================================ */
-function initCreditAudioHover() {
-    const strip = document.querySelector('.credits-strip');
-    if (!strip) return;
-
-    /* ONE shared player for every credit cue. Swapping its src means two
-       previews can never sound at once, and Safari/iOS only needs this single
-       element unlocked inside a user gesture. */
+function createCreditPlayer(strip) {
     const player   = new Audio();
     player.preload = 'none';
-    let active     = null;   // card currently driving the player
     let fadeTimer  = null;
-    let gen        = 0;      // bumps on every real play, so a late prime can't pause it
-    let primed     = false;
+    let playing    = false;
+    let gen        = 0;      // bumps on every real play, so a late unlock can't pause it
 
-    const srcOf = (card) => new URL(card.getAttribute('data-audio'), document.baseURI).href;
-
+    const srcOf     = (card) => new URL(card.getAttribute('data-audio'), document.baseURI).href;
     const clearFade = () => { clearInterval(fadeTimer); fadeTimer = null; };
 
-    const play = (card) => {
+    const play = (card, onBlocked) => {
         clearFade();
         gen++;
-        active = card;
+        playing = true;
         const src = srcOf(card);
         if (player.src !== src) player.src = src;
         player.muted       = false;
         player.volume      = 1;
         player.currentTime = 0;
-        player.play().catch(() => {});   // blocked until the visitor interacts
+        player.play().catch((err) => {
+            if (err.name !== 'NotAllowedError') return;
+            playing = false;
+            onBlocked();
+        });
     };
 
-    const stop = (card) => {
-        if (card !== active) return;     // a newer card already took over
-        active = null;
+    const stop = () => {
+        if (!playing) return;
+        playing = false;
         clearFade();
+        // iOS ignores .volume, so a fade there would never reach zero and the
+        // cue would play on forever. If the volume won't budge, just stop.
+        player.volume = 0.92;
+        if (player.volume === 1) { player.pause(); return; }
         fadeTimer = setInterval(() => {
             if (player.volume > 0.08) {
                 player.volume = Math.max(0, player.volume - 0.08);
             } else {
                 clearFade();
                 player.pause();
-                player.currentTime = 0;
                 player.volume = 1;
             }
         }, 50);
     };
 
-    /* Unlock on the first real gesture: play the shared element MUTED
-       (iOS ignores .volume but honours .muted), then pause it. Only one
-       element, so nothing audible can leak even if muting were ignored
-       for a frame. */
-    primeCreditAudio = () => {
-        if (primed || isTouchFirst()) return;   // touch has its own unlock below
-        primed = true;
+    /* Browsers only allow sound that starts from a click or a finished tap.
+       Playing the shared element MUTED inside one unlocks it for good. */
+    const unlock = () => {
         const first = strip.querySelector('.credit-card[data-audio]');
-        if (!first) return;
+        if (!first || playing || fadeTimer) return;
         const myGen = gen;
         if (!player.src) player.src = srcOf(first);
         player.muted = true;
         const restore = () => {
-            if (gen !== myGen) return;   // visitor started a real preview meanwhile
+            if (gen !== myGen) return;   // a real preview started meanwhile
             player.pause();
-            player.currentTime = 0;
             player.muted = false;
         };
-        const p = player.play();
-        if (p && p.then) p.then(restore).catch(restore);
-        else restore();
+        player.play().then(restore, restore);
     };
 
-    // Hover previews use pointer events so we can inspect pointerType per
-    // event: only a real mouse triggers hover-play. Touch/pen bail out here
-    // and are handled by press-and-hold below.
-    strip.addEventListener('pointerenter', (e) => {
-        if (e.pointerType !== 'mouse') return;
-        const card = e.target.closest('.credit-card[data-audio]');
-        if (card) play(card);
-    }, true);
-
-    strip.addEventListener('pointerleave', (e) => {
-        if (e.pointerType !== 'mouse') return;
-        const card = e.target.closest('.credit-card[data-audio]');
-        if (card) stop(card);
-    }, true);
-
-    initCreditHold();
-
-    /* Phones and tablets: press and hold a card to hear its cue and see its
-       title; let go to stop. A quick tap or a scroll does nothing. */
-    function initCreditHold() {
-        const HOLD_MS = 180;    // long enough to tell a hold from a scroll
-        const SLOP_PX = 10;     // finger travel that means "scrolling"
-        let holdTimer = null;
-        let held      = null;   // card being held
-        let startX    = 0;
-        let startY    = 0;
-        let blocked   = false;  // the browser refused the last preview
-
-        const release = () => {
-            clearTimeout(holdTimer);
-            if (!held) return;
-            held.classList.remove('is-playing');
-            held   = null;
-            active = null;
-            // Stop dead rather than fade: iOS ignores .volume, so a fade
-            // never reaches zero and the cue would play on forever.
-            clearFade();
-            player.pause();
-        };
-
-        const hold = (card) => {
-            held = card;
-            card.classList.add('is-playing');
-            if (!card.getAttribute('data-audio')) return;   // title only
-            clearFade();
-            gen++;
-            active = card;
-            const src = srcOf(card);
-            if (player.src !== src) player.src = src;
-            player.muted       = false;
-            player.volume      = 1;
-            player.currentTime = 0;
-            player.play()
-                .then(() => { blocked = false; })
-                .catch((err) => { if (err.name === 'NotAllowedError') blocked = true; });
-        };
-
-        /* Phones only allow sound that begins in a finished tap, and a hold is
-           still in progress. Playing the shared element muted inside any
-           earlier tap (e.g. Enter) unlocks it for every later hold. */
-        const unlock = () => {
-            const first = strip.querySelector('.credit-card[data-audio]');
-            if (!first || active) return;
-            const myGen = gen;
-            if (!player.src) player.src = srcOf(first);
-            player.muted = true;
-            const restore = () => {
-                if (gen !== myGen) return;   // a real preview started meanwhile
-                player.pause();
-                player.muted = false;
-            };
-            player.play().then(restore, restore);
-        };
-        const unlockOnTap = () => {
-            if (!isTouchFirst()) return;
-            document.removeEventListener('click', unlockOnTap, true);
-            unlock();
-        };
-        document.addEventListener('click', unlockOnTap, true);
-
-        strip.addEventListener('touchstart', (e) => {
-            release();
-            if (!isTouchFirst() || e.touches.length !== 1) return;
-            const card = e.target.closest('.credit-card');
-            if (!card) return;
-            startX = e.touches[0].clientX;
-            startY = e.touches[0].clientY;
-            holdTimer = setTimeout(() => hold(card), HOLD_MS);
-        }, { passive: true });
-
-        strip.addEventListener('touchmove', (e) => {
-            if (held) { e.preventDefault(); return; }   // keep the page still mid-hold
-            const t = e.touches[0];
-            if (Math.hypot(t.clientX - startX, t.clientY - startY) > SLOP_PX) clearTimeout(holdTimer);
-        }, { passive: false });
-
-        strip.addEventListener('touchend', () => {
-            release();
-            if (blocked) unlock();   // so the next hold is heard
-        });
-        strip.addEventListener('touchcancel', release);
-        document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
-
-        // No "save image" menu on a long press
-        strip.addEventListener('contextmenu', (e) => { if (isTouchFirst()) e.preventDefault(); });
-    }
+    return { play, stop, unlock };
 }
 
 /* ============================================
-   Intro Overlay
-   Lives on the homepage rather than its own page.
-   The Enter click is also what unlocks audio.
+   Credit Card Gestures — same for finger and mouse
+   Press and hold a card: hear its cue, see its title.
+   Swipe or drag sideways: move the strip.
    ============================================ */
-function initIntroOverlay() {
-    const overlay = document.getElementById('overlay-page');
+function initCreditGestures(strip, marquee, player) {
+    const HOLD_MS   = 180;   // long enough to tell a hold from a swipe
+    const SLOP_PX   = 8;     // travel before a press becomes a swipe
+    const WOBBLE_PX = 24;    // travel allowed once a card is already playing
 
-    // Returning visitors this session never see it — prime on their first
-    // gesture instead, so hover previews still work after a reload.
-    const primeOnce = () => primeCreditAudio();
-    document.addEventListener('pointerdown', primeOnce, { once: true });
-    document.addEventListener('keydown',     primeOnce, { once: true });
+    const hint     = document.querySelector('.credits-hold-hint');
+    const hintText = hint ? hint.textContent : '';
+    const setHint  = (text) => { if (hint && hint.textContent !== text) hint.textContent = text; };
 
-    if (!overlay) return;
-    const btn = document.getElementById('overlay-enter-btn');
-    if (!btn) return;
+    let pointer   = null;    // id of the finger or mouse in use
+    let holdTimer = null;
+    let held      = null;    // card being held
+    let dragging  = false;
+    let blocked   = false;   // the browser refused the last preview
+    let startX = 0, startY = 0, lastX = 0;
+    let trail  = [];         // recent moves, for swipe speed
 
-    const dismiss = () => {
-        primeCreditAudio();
-        try { sessionStorage.setItem('visited', 'true'); } catch (e) {}
-        overlay.classList.add('is-leaving');
-        setTimeout(() => overlay.remove(), 1300);
+    const letGo = () => {
+        clearTimeout(holdTimer);
+        if (!held) return;
+        held.classList.remove('is-playing');
+        held = null;
+        player.stop();
     };
 
-    btn.addEventListener('click', dismiss);
+    const hold = (card) => {
+        held = card;
+        card.classList.add('is-playing');
+        if (!card.getAttribute('data-audio')) return;   // no cue: title only
+        blocked = false;
+        setHint(hintText);
+        player.play(card, () => {
+            blocked = true;
+            setHint('Tap once for sound, then hold');
+        });
+    };
+
+    const finish = (e) => {
+        if (e && e.pointerId !== pointer) return;
+        pointer = null;
+        letGo();
+        if (!dragging) return;
+        dragging = false;
+        strip.classList.remove('is-dragging');
+        const now   = performance.now();
+        const moves = trail.filter(m => now - m.t < 100);
+        const speed = moves.length > 1
+            ? (lastX - moves[0].x) / Math.max(now - moves[0].t, 1)
+            : 0;
+        marquee.dragEnd(Math.max(-3, Math.min(3, speed)));
+    };
+
+    strip.addEventListener('pointerdown', (e) => {
+        if (pointer !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
+        pointer = e.pointerId;
+        startX  = lastX = e.clientX;
+        startY  = e.clientY;
+        trail   = [];
+        marquee.stop();
+        const card = e.target.closest('.credit-card');
+        if (card) holdTimer = setTimeout(() => hold(card), HOLD_MS);
+    });
+
+    window.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== pointer) return;
+        if (!dragging) {
+            const dx = Math.abs(e.clientX - startX);
+            const dy = Math.abs(e.clientY - startY);
+            if (Math.max(dx, dy) <= (held ? WOBBLE_PX : SLOP_PX)) return;
+            clearTimeout(holdTimer);
+            if (dx <= dy) return;            // moving vertically: not a swipe
+            letGo();
+            dragging = true;
+            lastX    = e.clientX;
+            strip.classList.add('is-dragging');
+            marquee.dragStart();
+        }
+        marquee.moveBy(e.clientX - lastX);
+        lastX = e.clientX;
+        trail.push({ x: e.clientX, t: performance.now() });
+        if (trail.length > 20) trail.shift();
+    });
+
+    window.addEventListener('pointerup',     finish);
+    window.addEventListener('pointercancel', finish);
+    window.addEventListener('blur',          () => finish());
+    document.addEventListener('visibilitychange', () => { if (document.hidden) finish(); });
+
+    // Keep the page still while a card is held or the strip is being swiped
+    strip.addEventListener('touchmove', (e) => {
+        if ((held || dragging) && e.cancelable) e.preventDefault();
+    }, { passive: false });
+
+    // Two-finger sideways swipe on a trackpad
+    strip.addEventListener('wheel', (e) => {
+        if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+        e.preventDefault();
+        marquee.stop();
+        marquee.moveBy(-e.deltaX);
+    }, { passive: false });
+
+    strip.addEventListener('dragstart',   (e) => e.preventDefault());
+    strip.addEventListener('contextmenu', (e) => { if (isTouchFirst()) e.preventDefault(); });
+
+    /* Unlock sound as early as the browser allows: on the first mouse press or
+       finished tap anywhere on the page. A phone visitor whose very first touch
+       is a hold gets the hint instead. */
+    const unlockOnce = (e) => {
+        if (e.type === 'pointerdown' && e.pointerType !== 'mouse') return;
+        document.removeEventListener('pointerdown', unlockOnce, true);
+        document.removeEventListener('click',       unlockOnce, true);
+        player.unlock();
+        setHint(blocked ? 'Sound is on. Hold again' : hintText);
+    };
+    document.addEventListener('pointerdown', unlockOnce, true);
+    document.addEventListener('click',       unlockOnce, true);
+    strip.addEventListener('touchend', () => { if (blocked) player.unlock(); });
 }
 
 /* ============================================

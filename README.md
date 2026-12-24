@@ -46,7 +46,7 @@ uv run --with python-liquid --with markdown --with pyyaml tools/preview.py
 ```
 
 That writes `preview.html` (gitignored) beside the real images and audio,
-so the intro overlay, the player and the credit-card previews all behave
+so the player and the credit-card previews behave
 as they will live. Open it directly in a browser.
 
 **Live, from anywhere:** go to
@@ -73,11 +73,13 @@ Worker variable; nothing in this repo changes.
 Push to `main` → GitHub Pages rebuilds with Jekyll → live within a minute
 or two. There is no build step to run yourself and no CI configuration.
 
-## The intro overlay
+## The credits strip
 
-The letterboxed splash on first load is not decoration alone: browsers
-refuse to play audio until the visitor has clicked, tapped, or typed
-something, and the credit-card previews depend on that. The **Enter**
-click supplies it and primes each cue so Safari will play them later.
-Remove the overlay and the previews go silent until the visitor happens
-to click something else.
+Press and hold a card to hear its cue and see its title; swipe or drag
+sideways to move the strip. Finger and mouse share the same code
+(`initCreditGestures()` in `scripts.js`).
+
+Browsers block audio until a visitor clicks or finishes a tap. On a computer
+the press itself counts. On a phone, a visitor whose very first touch is a
+hold hears nothing, so the line under the strip changes to "Tap once for
+sound, then hold".

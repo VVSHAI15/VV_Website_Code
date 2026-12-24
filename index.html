@@ -2,7 +2,7 @@
 # Rendered by Jekyll. Content comes from _data/*.yml — edit it at /admin/.
 ---
 <!DOCTYPE html>
-<html lang="en" class="no-js">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -33,33 +33,8 @@
 
     <script src="https://unpkg.com/wavesurfer.js@7" defer></script>
     <script src="scripts.js" defer></script>
-
-    <script>
-        /* Runs before paint: drop the no-js flag, and skip the intro for
-           anyone who has already dismissed it this session. */
-        (function () {
-            var d = document.documentElement;
-            d.className = d.className.replace(/\bno-js\b/, '');
-            try {
-                if (sessionStorage.getItem('visited')) d.className += ' intro-seen';
-            } catch (e) { /* private mode — just show the intro */ }
-        })();
-    </script>
 </head>
 <body>
-
-    <!-- ==================== INTRO OVERLAY ====================
-         Kept as an in-page layer rather than a separate page: the Enter
-         click is what unlocks audio playback in the browser, which the
-         credit-card previews depend on. -->
-    <div class="overlay-page" id="overlay-page">
-        <div class="overlay-lb overlay-lb-top"></div>
-        <div class="overlay-lb overlay-lb-bottom"></div>
-
-        <img src="Images/Main_Logo-01.png" alt="AviShai Dayanim" class="overlay-logo">
-        <p class="overlay-tagline">I want to tell a story</p>
-        <button class="overlay-enter" id="overlay-enter-btn">Enter</button>
-    </div>
 
     <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
 
@@ -131,7 +106,7 @@
                     {%- endfor %}
                 </div>
             </div>
-            <p class="credits-hold-hint">Press &amp; hold to listen</p>
+            <p class="credits-hold-hint" aria-live="polite">Press &amp; hold to listen</p>
         </section>
 
         <!-- ==================== DEMO REEL ==================== -->
