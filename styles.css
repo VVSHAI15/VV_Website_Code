@@ -428,7 +428,7 @@ ul   { list-style: none; }
     opacity: 1;
 }
 
-/* Touch devices: tapping a card plays its cue, so give it the same lift */
+/* Touch devices: holding a card plays its cue, so give it the same lift */
 .credit-card.is-playing img {
     transform: scale(1.06);
     filter: grayscale(0%) brightness(1);
@@ -449,6 +449,37 @@ ul   { list-style: none; }
     letter-spacing: 0.28em;
     text-transform: uppercase;
     color: var(--c-gold);
+}
+
+.credits-hold-hint { display: none; }
+
+/* Phones and tablets only (finger is the main pointer); computers never match */
+@media (pointer: coarse) {
+    .credit-card {
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-tap-highlight-color: transparent;
+    }
+    .credit-card img { pointer-events: none; }
+
+    /* A tap leaves :hover stuck on, so only a hold may light a card up */
+    .credit-card:hover:not(.is-playing) img {
+        transform: none;
+        filter: grayscale(30%) brightness(0.8);
+    }
+    .credit-card:hover:not(.is-playing) .credit-card-overlay { opacity: 0; }
+
+    .credits-hold-hint {
+        display: block;
+        margin-top: 1.4rem;
+        text-align: center;
+        font-family: var(--font-display);
+        font-size: 0.6rem;
+        letter-spacing: 0.28em;
+        text-transform: uppercase;
+        color: var(--c-gold);
+    }
 }
 
 /* ============================================
@@ -1354,6 +1385,13 @@ textarea:focus-visible {
 
     /* Form */
     .form-submit { align-self: stretch; text-align: center; }
+}
+
+/* Phones: poster-shaped (2:3) credit cards, so the artwork isn't cropped wide */
+@media (max-width: 650px) and (pointer: coarse) {
+    .credits-strip { height: 276px; }
+    .credits-track { gap: 1rem; }
+    .credit-card   { width: 184px; }
 }
 
 /* ============================================

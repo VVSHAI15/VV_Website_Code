@@ -7,6 +7,11 @@
    so Safari/iOS will let the credit previews play later on hover. */
 let primeCreditAudio = () => {};
 
+/* True on phones and tablets (finger is the main pointer). Computers, including
+   laptops with a touchscreen and narrow browser windows, are never "touch-first",
+   so anything behind this check leaves them alone. */
+const isTouchFirst = () => window.matchMedia('(pointer: coarse)').matches;
+
 document.addEventListener('DOMContentLoaded', () => {
     initCreditAudioHover();
     initIntroOverlay();
@@ -178,10 +183,13 @@ function createInfiniteMarquee(wrapEl, trackEl, speed) {
     };
 
     // Pause on hover / touch
-    wrapEl.addEventListener('mouseenter', () => { paused = true; });
+    // (phones fake a mouseenter after a tap with no mouseleave to follow, which
+    // would freeze the strip, so touch-first devices only use the touch events)
+    wrapEl.addEventListener('mouseenter', () => { if (!isTouchFirst()) paused = true; });
     wrapEl.addEventListener('mouseleave', () => { paused = false; });
     wrapEl.addEventListener('touchstart', () => { paused = true; },  { passive: true });
     wrapEl.addEventListener('touchend',   () => { paused = false; }, { passive: true });
+    wrapEl.addEventListener('touchcancel', () => { paused = false; }, { passive: true });
 
     window.addEventListener('beforeunload', () => cancelAnimationFrame(raf));
 
@@ -359,8 +367,8 @@ function initWaveSurferPlayer() {
 
 /* ============================================
    Credit Card Audio
-   Hover previews on pointer devices, tap-to-play on
-   touch devices. Delegated on the strip so it covers
+   Hover previews on computers, press-and-hold on
+   phones and tablets. Delegated on the strip so it covers
    the marquee clones automatically.
    ============================================ */
 function initCreditAudioHover() {
@@ -414,7 +422,7 @@ function initCreditAudioHover() {
        element, so nothing audible can leak even if muting were ignored
        for a frame. */
     primeCreditAudio = () => {
-        if (primed) return;
+        if (primed || isTouchFirst()) return;   // touch has its own unlock below
         primed = true;
         const first = strip.querySelector('.credit-card[data-audio]');
         if (!first) return;
@@ -434,7 +442,7 @@ function initCreditAudioHover() {
 
     // Hover previews use pointer events so we can inspect pointerType per
     // event: only a real mouse triggers hover-play. Touch/pen bail out here
-    // and fall through to the tap-to-play click handler below.
+    // and are handled by press-and-hold below.
     strip.addEventListener('pointerenter', (e) => {
         if (e.pointerType !== 'mouse') return;
         const card = e.target.closest('.credit-card[data-audio]');
@@ -447,20 +455,97 @@ function initCreditAudioHover() {
         if (card) stop(card);
     }, true);
 
-    // Touch: tap to start, tap again (or tap another card) to stop.
-    strip.addEventListener('click', (e) => {
-        if (window.matchMedia('(pointer: fine)').matches) return; // mouse handled by hover
-        const card = e.target.closest('.credit-card[data-audio]');
-        if (!card) return;
-        const wasActive = card === active;
-        strip.querySelectorAll('.credit-card.is-playing').forEach(c => c.classList.remove('is-playing'));
-        if (wasActive) {
-            stop(card);
-        } else {
-            play(card);
+    initCreditHold();
+
+    /* Phones and tablets: press and hold a card to hear its cue and see its
+       title; let go to stop. A quick tap or a scroll does nothing. */
+    function initCreditHold() {
+        const HOLD_MS = 180;    // long enough to tell a hold from a scroll
+        const SLOP_PX = 10;     // finger travel that means "scrolling"
+        let holdTimer = null;
+        let held      = null;   // card being held
+        let startX    = 0;
+        let startY    = 0;
+        let blocked   = false;  // the browser refused the last preview
+
+        const release = () => {
+            clearTimeout(holdTimer);
+            if (!held) return;
+            held.classList.remove('is-playing');
+            held   = null;
+            active = null;
+            // Stop dead rather than fade: iOS ignores .volume, so a fade
+            // never reaches zero and the cue would play on forever.
+            clearFade();
+            player.pause();
+        };
+
+        const hold = (card) => {
+            held = card;
             card.classList.add('is-playing');
-        }
-    });
+            if (!card.getAttribute('data-audio')) return;   // title only
+            clearFade();
+            gen++;
+            active = card;
+            const src = srcOf(card);
+            if (player.src !== src) player.src = src;
+            player.muted       = false;
+            player.volume      = 1;
+            player.currentTime = 0;
+            player.play()
+                .then(() => { blocked = false; })
+                .catch((err) => { if (err.name === 'NotAllowedError') blocked = true; });
+        };
+
+        /* Phones only allow sound that begins in a finished tap, and a hold is
+           still in progress. Playing the shared element muted inside any
+           earlier tap (e.g. Enter) unlocks it for every later hold. */
+        const unlock = () => {
+            const first = strip.querySelector('.credit-card[data-audio]');
+            if (!first || active) return;
+            const myGen = gen;
+            if (!player.src) player.src = srcOf(first);
+            player.muted = true;
+            const restore = () => {
+                if (gen !== myGen) return;   // a real preview started meanwhile
+                player.pause();
+                player.muted = false;
+            };
+            player.play().then(restore, restore);
+        };
+        const unlockOnTap = () => {
+            if (!isTouchFirst()) return;
+            document.removeEventListener('click', unlockOnTap, true);
+            unlock();
+        };
+        document.addEventListener('click', unlockOnTap, true);
+
+        strip.addEventListener('touchstart', (e) => {
+            release();
+            if (!isTouchFirst() || e.touches.length !== 1) return;
+            const card = e.target.closest('.credit-card');
+            if (!card) return;
+            startX = e.touches[0].clientX;
+            startY = e.touches[0].clientY;
+            holdTimer = setTimeout(() => hold(card), HOLD_MS);
+        }, { passive: true });
+
+        strip.addEventListener('touchmove', (e) => {
+            if (held) { e.preventDefault(); return; }   // keep the page still mid-hold
+            const t = e.touches[0];
+            if (Math.hypot(t.clientX - startX, t.clientY - startY) > SLOP_PX) clearTimeout(holdTimer);
+        }, { passive: false });
+
+        strip.addEventListener('touchend', () => {
+            release();
+            if (blocked) unlock();   // so the next hold is heard
+        });
+        strip.addEventListener('touchcancel', release);
+        document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
+
+        // No "save image" menu on a long press
+        strip.addEventListener('contextmenu', (e) => { if (isTouchFirst()) e.preventDefault(); });
+    }
 }
 
 /* ============================================
